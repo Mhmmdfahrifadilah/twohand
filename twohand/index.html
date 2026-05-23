@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magic Sketch - Fixed AI</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #111;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        #webcam-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+            transform: scaleX(-1); 
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+        }
+
+        #paint-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 2;
+            transform: scaleX(-1);
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .brand {
+            color: #fff;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 0px 2px 4px rgba(0,0,0,0.8);
+        }
+
+        #status-box {
+            background: rgba(0, 0, 0, 0.75);
+            color: #00ffcc;
+            padding: 12px 16px;
+            border-radius: 8px;
+            font-size: 13px;
+            border: 1px solid rgba(0, 255, 204, 0.3);
+            pointer-events: none;
+        }
+
+        .btn-clear {
+            background: #ff0055;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            font-size: 14px;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            transition: background 0.2s;
+            width: fit-content;
+        }
+
+        .btn-clear:hover {
+            background: #d9004c;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00ffcc;
+            background: rgba(0,0,0,0.9);
+            padding: 20px 30px;
+            border-radius: 8px;
+            z-index: 100;
+            border: 1px solid #00ffcc;
+            letter-spacing: 1px;
+        }
+    </style>
+</head>
+<body>
+
+    <video id="camera_video" autoplay playsinline muted style="display:none;"></video>
+    <canvas id="webcam-canvas"></canvas>
+    <canvas id="paint-canvas"></canvas>
+
+    <div id="loading">MEMUAT MAGIC SKETCH AI...</div>
+
+    <div id="ui-container">
+        <div class="brand">MagicSketch 🎨</div>
+        <div id="status-box">
+            STATUS: <span id="paint-status" style="color:#fff;">MENCARI JARI TELUNJUK...</span>
+        </div>
+        <button class="btn-clear" id="clear-btn">Clear Canvas</button>
+    </div>
+
+    <script type="module">
+        import { HandLandmarker, FilesetResolver } from "https://unpkg.com/@mediapipe/tasks-vision@0.10.8/vision_bundle.mjs";
+
+        const video = document.getElementById('camera_video');
+        const webcamCanvas = document.getElementById('webcam-canvas');
+        const webcamCtx = webcamCanvas.getContext('2d');
+
+        const paintCanvas = document.getElementById('paint-canvas');
+        const paintCtx = paintCanvas.getContext('2d');
+
+        const paintStatus = document.getElementById('paint-status');
+        const loadingEl = document.getElementById('loading');
+        const clearBtn = document.getElementById('clear-btn');
+
+        let handLandmarker;
+        let lastVideoTime = -1;
+        
+        let lastX = null;
+        let lastY = null;
+
+        const brushColor = "#ffaa00"; 
+        const brushSize = 8;
+
+        async function initAI() {
+            try {
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://unpkg.com/@mediapipe/tasks-vision@0.10.8/wasm"
+                );
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        // FIX: Jalur model diubah ke 'hand_landmarker/hand_landmarker' yang benar
+                        modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 1
+                });
+                startCamera();
+            } catch (err) {
+                loadingEl.innerText = "Gagal memuat modul tracking AI.";
+                console.error(err);
+            }
+        }
+
+        function startCamera() {
+            navigator.mediaDevices.getUserMedia({
+                video: { width: 640, height: 480, facingMode: "user" }
+            })
+            .then(stream => {
+                video.srcObject = stream;
+                video.addEventListener("loadeddata", () => {
+                    loadingEl.style.display = 'none';
+                    resizeCanvases();
+                    requestAnimationFrame(renderLoop);
+                });
+            })
+            .catch(err => {
+                loadingEl.innerText = "Akses webcam ditolak browser.";
+            });
+        }
+
+        function resizeCanvases() {
+            webcamCanvas.width = window.innerWidth;
+            webcamCanvas.height = window.innerHeight;
+            
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = paintCanvas.width;
+            tempCanvas.height = paintCanvas.height;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.drawImage(paintCanvas, 0, 0);
+
+            paintCanvas.width = window.innerWidth;
+            paintCanvas.height = window.innerHeight;
+            paintCtx.drawImage(tempCanvas, 0, 0, paintCanvas.width, paintCanvas.height);
+        }
+        window.addEventListener('resize', resizeCanvases);
+
+        function renderLoop(timestamp) {
+            if (video.readyState >= 2) {
+                webcamCtx.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+                webcamCtx.drawImage(video, 0, 0, webcamCanvas.width, webcamCanvas.height);
+            }
+
+            if (video.currentTime !== lastVideoTime && video.readyState >= 2) {
+                let results = handLandmarker.detectForVideo(video, timestamp);
+                lastVideoTime = video.currentTime;
+
+                if (results && results.landmarks && results.landmarks.length > 0) {
+                    paintStatus.innerText = "MENGGAMBAR...";
+                    paintStatus.style.color = "#00ff88";
+
+                    const landmarks = results.landmarks[0];
+                    const indexTip = landmarks[8];
+
+                    const currentX = indexTip.x * paintCanvas.width;
+                    const currentY = indexTip.y * paintCanvas.height;
+
+                    if (lastX === null || lastY === null) {
+                        lastX = currentX;
+                        lastY = currentY;
+                    }
+
+                    paintCtx.beginPath();
+                    paintCtx.strokeStyle = brushColor;
+                    paintCtx.lineWidth = brushSize;
+                    paintCtx.lineCap = "round";
+                    paintCtx.lineJoin = "round";
+                    paintCtx.moveTo(lastX, lastY);
+                    paintCtx.lineTo(currentX, currentY);
+                    paintCtx.stroke();
+
+                    lastX = currentX;
+                    lastY = currentY;
+                } else {
+                    paintStatus.innerText = "ANGKAT JARI (PAUSED)";
+                    paintStatus.style.color = "#ffaa00";
+                    lastX = null;
+                    lastY = null;
+                }
+            }
+
+            requestAnimationFrame(renderLoop);
+        }
+
+        clearBtn.addEventListener('click', () => {
+            paintCtx.clearRect(0, 0, paintCanvas.width, paintCanvas.height);
+            lastX = null;
+            lastY = null;
+        });
+
+        initAI();
+    </script>
+</body>
+</html>
